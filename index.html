@@ -1,0 +1,190 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <title>進階聯動甘特圖 - 依賴關係自動推移</title>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/frappe-gantt/0.6.1/frappe-gantt.css">
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/frappe-gantt/0.6.1/frappe-gantt.min.js"></script>
+    
+    <style>
+        body { font-family: "Segoe UI", sans-serif; background: #f4f7f6; padding: 20px; }
+        .main-container { display: flex; background: white; border-radius: 12px; box-shadow: 0 10px 25px rgba(0,0,0,0.1); height: 85vh; }
+        
+        /* 左側側邊欄 */
+        .sidebar { width: 480px; border-right: 1px solid #ddd; display: flex; flex-direction: column; }
+        .table-wrapper { flex-grow: 1; overflow-y: auto; }
+        table { width: 100%; border-collapse: collapse; font-size: 12px; table-layout: fixed; }
+        th { background: #f8f9fa; padding: 10px; border-bottom: 2px solid #eee; position: sticky; top: 0; z-index: 10; text-align: left; }
+        td { padding: 6px 8px; border-bottom: 1px solid #eee; overflow: hidden; }
+        
+        input, select { width: 100%; border: 1px solid #ddd; padding: 4px; border-radius: 4px; box-sizing: border-box; }
+        .countdown-tag { padding: 2px 6px; border-radius: 4px; font-size: 11px; white-space: nowrap; }
+        .tag-future { background: #e3f2fd; color: #1976d2; }
+        .tag-today { background: #fff3e0; color: #ef6c00; }
+        .tag-overdue { background: #ffebee; color: #c62828; }
+
+        /* 新增區塊 */
+        .add-task-ctrl { padding: 15px; background: #f8f9fa; border-top: 1px solid #ddd; }
+        .input-group { display: flex; gap: 5px; margin-bottom: 5px; }
+        .btn-add { width: 100%; background: #28a745; color: white; border: none; padding: 8px; border-radius: 4px; cursor: pointer; font-weight: bold; }
+
+        /* 右側圖表 */
+        .gantt-target { flex-grow: 1; overflow: auto; }
+        .details-header { margin-bottom: 10px; display: flex; justify-content: space-between; }
+    </style>
+</head>
+<body>
+
+<div class="details-header">
+    <h2>專案時程自動聯動系統</h2>
+    <div id="status-bar" style="color: #666;">今日：2026-05-14</div>
+</div>
+
+<div class="main-container">
+    <div class="sidebar">
+        <div class="table-wrapper">
+            <table>
+                <thead>
+                    <tr>
+                        <th style="width: 25%;">任務名稱</th>
+                        <th style="width: 25%;">開始日期</th>
+                        <th style="width: 20%;">前置項目</th>
+                        <th style="width: 15%;">倒數</th>
+                        <th style="width: 15%;">進度</th>
+                    </tr>
+                </thead>
+                <tbody id="task-list"></tbody>
+            </table>
+        </div>
+
+        <div class="add-task-ctrl">
+            <div class="input-group">
+                <input type="text" id="new-name" placeholder="任務名稱">
+                <select id="new-dep"><option value="">無前置項目</option></select>
+            </div>
+            <div class="input-group">
+                <input type="date" id="new-start">
+                <input type="date" id="new-end">
+            </div>
+            <button class="btn-add" onclick="addNewTask()">＋ 新增並連結項目</button>
+        </div>
+    </div>
+    <div class="gantt-target" id="gantt"></div>
+</div>
+
+<script>
+    let tasks = [
+        { id: 'T1', name: '需求分析', start: '2026-05-14', end: '2026-05-18', progress: 50, dependencies: '' },
+        { id: 'T2', name: '架構設計', start: '2026-05-19', end: '2026-05-22', progress: 20, dependencies: 'T1' },
+        { id: 'T3', name: '資料庫開發', start: '2026-05-23', end: '2026-05-28', progress: 0, dependencies: 'T2' }
+    ];
+
+    let gantt_chart;
+
+    function init() {
+        gantt_chart = new Gantt("#gantt", tasks, {
+            language: 'zh',
+            on_date_change: (task, start, end) => {
+                updateTaskDates(task.id, start, end);
+                refreshAll();
+            },
+            on_progress_change: (task, progress) => {
+                tasks.find(t => t.id === task.id).progress = progress;
+                renderTable();
+            },
+            view_mode: 'Day'
+        });
+        refreshAll();
+    }
+
+    // 核心功能：遞迴更新所有受影響的子任務
+    function updateTaskDates(taskId, newStart, newEnd) {
+        const task = tasks.find(t => t.id === taskId);
+        const oldEnd = new Date(task.end);
+        
+        task.start = formatDate(newStart);
+        task.end = formatDate(newEnd);
+
+        // 計算時間差 (毫秒)，用來推移後續任務
+        const gap = new Date(task.end).getTime() - oldEnd.getTime();
+
+        // 找出所有「以這條任務為前置」的子任務
+        tasks.forEach(child => {
+            if (child.dependencies.split(',').map(s => s.trim()).includes(taskId)) {
+                const childStart = new Date(new Date(child.start).getTime() + gap);
+                const childEnd = new Date(new Date(child.end).getTime() + gap);
+                // 遞迴更新子任務的子任務
+                updateTaskDates(child.id, childStart, childEnd);
+            }
+        });
+    }
+
+    function addNewTask() {
+        const name = document.getElementById('new-name').value || "未命名任務";
+        const start = document.getElementById('new-start').value;
+        const end = document.getElementById('new-end').value;
+        const dep = document.getElementById('new-dep').value;
+        const id = 'T' + (tasks.length + 1);
+
+        tasks.push({ id, name, start, end, progress: 0, dependencies: dep });
+        refreshAll();
+    }
+
+    function renderTable() {
+        const tbody = document.getElementById('task-list');
+        const depSelect = document.getElementById('new-dep');
+        const today = new Date().setHours(0,0,0,0);
+        
+        tbody.innerHTML = '';
+        depSelect.innerHTML = '<option value="">無前置項目</option>';
+
+        tasks.forEach(task => {
+            // 更新下拉選單
+            const opt = document.createElement('option');
+            opt.value = task.id; opt.innerText = task.name;
+            depSelect.appendChild(opt);
+
+            // 計算倒數
+            const diffDays = Math.ceil((new Date(task.start).setHours(0,0,0,0) - today) / 86400000);
+            const tagClass = diffDays > 0 ? 'tag-future' : (diffDays === 0 ? 'tag-today' : 'tag-overdue');
+            const tagText = diffDays > 0 ? `${diffDays}d` : (diffDays === 0 ? 'Today' : 'Overdue');
+
+            const tr = document.createElement('tr');
+            tr.innerHTML = `
+                <td><input type="text" value="${task.name}" onchange="updateField('${task.id}','name',this.value)"></td>
+                <td><input type="date" value="${task.start}" onchange="updateField('${task.id}','start',this.value)"></td>
+                <td><input type="text" value="${task.dependencies}" placeholder="T1, T2" onchange="updateField('${task.id}','dependencies',this.value)"></td>
+                <td><span class="countdown-tag ${tagClass}">${tagText}</span></td>
+                <td>${task.progress}%</td>
+            `;
+            tbody.appendChild(tr);
+        });
+    }
+
+    function updateField(id, field, value) {
+        const t = tasks.find(item => item.id === id);
+        if(field === 'start') {
+            const duration = new Date(t.end) - new Date(t.start);
+            const newStart = new Date(value);
+            const newEnd = new Date(newStart.getTime() + duration);
+            updateTaskDates(id, newStart, newEnd);
+        } else {
+            t[field] = value;
+        }
+        refreshAll();
+    }
+
+    function refreshAll() {
+        gantt_chart.refresh(tasks);
+        renderTable();
+    }
+
+    function formatDate(date) {
+        return new Date(date).toISOString().split('T')[0];
+    }
+
+    window.onload = init;
+</script>
+
+</body>
+</html>
